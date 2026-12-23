@@ -82,6 +82,40 @@ func Store(r *web.Request) *web.Response {
 - **Precognition** is not special-cased: a precognitive request's body is checked against the whole schema first, so
   a partial form fails the schema's `required` before `r.Validate[T]` filters to the fields it was asked about.
 
+## Parity tests
+
+An application that keeps both a schema and `Rules()` for one request can prove, in its tests, that they agree where
+both can say the same thing. `schematest` is imported only from tests:
+
+```go
+func TestStoreOrderParity(t *testing.T) {
+	schematest.Check[StoreOrder](t, registry, "https://example.com/schema/order/1.json",
+		`{"email":"ann@example.com","name":"Ann","quantity":2,"status":"placed"}`, // a body both accept
+		schematest.Required("email"),
+		schematest.Type("quantity"),
+		schematest.Length("name", 2, 5).Expect("blank", "ConvertEmptyStrings makes \"\" null, which Rules() skip"),
+		schematest.Bounds("quantity", 1, 10),
+		schematest.Enum("status", "draft", "placed"),
+		schematest.Format("email", "email"),
+	)
+}
+```
+
+- **Six kinds only:** required, type, length, bounds, enum and format. Any other kind (`Unique`, authorization,
+  anything that needs the server) is refused: a pass would say nothing about it.
+- **Inputs.** Each case changes one field (a dot path, `items.0.sku`) of the body both accept: missing, null and blank,
+  then the kind's own: one value of each JSON type; each side of a length's min and max; each side of a bound (an
+  integral bound steps by 1); each enum value and one outside it; a valid and an invalid sample of the format (email,
+  date-time, date, uri, uuid, ipv4). `Case.With` adds an input of yours.
+- **Nothing is read from `Rules()`**, which cannot be read back, and nothing from the schema's keywords: the case states
+  the constraint, and both sides are asked about the inputs it makes.
+- **Verdicts.** The body goes through the schema and through `r.Validate[T]` on a test application with the framework's
+  default middleware, so `TrimStrings` and `ConvertEmptyStrings` apply to the `Rules()` side as in the application. A
+  disagreement fails the test naming the field, the input and both verdicts with their messages.
+- **Differences by design** are declared per case and input with a reason (`.Expect(input, reason)`): they pass and are
+  logged. A declared difference that does not happen fails, so a declaration cannot outlive the difference.
+- `schematest.Run[T]` returns the whole report instead of failing the test.
+
 ## Test
 
 ```shell
