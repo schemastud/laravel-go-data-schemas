@@ -116,6 +116,38 @@ func TestStoreOrderParity(t *testing.T) {
   logged. A declared difference that does not happen fails, so a declaration cannot outlive the difference.
 - `schematest.Run[T]` returns the whole report instead of failing the test.
 
+## Console commands
+
+Package `schemacmd` puts `go-json-schema`'s generators on the application's console. It is a package of its own so
+that an application that only validates, importing `schemas`, never compiles `schemagen` or the reflector it pulls in.
+List it beside `schemas.New`, with the Go types to write schemas for (Go cannot find types at run time):
+
+```go
+laravel.Options{
+	Packages: []laravel.Package{
+		schemas.New(registry, "https://example.com/schema/order/1.json"),
+		schemacmd.New(
+			schemagen.Entry{File: "order/1.json", ID: "https://example.com/schema/order/1.json", Value: StoreOrder{}},
+		),
+	},
+}
+```
+
+```shell
+laravel schemas:types --package orders --out orders/types.go https://example.com/schema/order/1.json
+laravel schemas:generate schemas
+laravel schemas:generate --check schemas
+```
+
+- **`schemas:types --package <name> --out <file> <ref>...`** writes `typegen.Generate`'s source for each ref (an `$id`
+  in the installed registry, with an optional fragment) to the file. The registry is the one given to `schemas.New`.
+- **`schemas:generate <dir>`** writes each entry's `schemagen.Generate` schema to its file under the directory.
+  **`--check`** writes nothing and exits 1 naming each file that is missing or differs, for CI.
+- **No silent overwrite.** A file that exists and differs is not written without **`--force`**: the command names each
+  such file and writes none of the others either. A file that already holds what would be written is left alone.
+- **Bad input.** A schema or type the generator refuses (see `go-json-schema`'s README) exits 1 with the generator's
+  message, and nothing is written.
+
 ## Test
 
 ```shell
