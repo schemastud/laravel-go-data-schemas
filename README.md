@@ -8,13 +8,13 @@ It is framework glue only. Loading schemas, resolving `$id`s and validating are 
 
 ## Install
 
-No release is tagged yet; require a commit:
-
 ```shell
-go get github.com/schemastud/laravel-go-data-schemas@<commit>
+go get github.com/schemastud/laravel-go-data-schemas@v0.1.0
 ```
 
-It is written against `go.laravel.com` v0.4.0.
+While the version is `v0.x`, its API may change between minor versions.
+
+It is written against `go.laravel.com` v0.4.0 and `github.com/schemastud/go-json-schema` v0.1.0.
 
 Build a registry from files or `go:embed`, and name each schema the application validates against, by its `$id`
 (with a JSON-pointer fragment for a subschema):
