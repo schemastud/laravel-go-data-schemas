@@ -1,6 +1,8 @@
 package schemas_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -52,6 +54,17 @@ const (
 	}
 }`
 	unnamedDoc = `{"$id": "https://example.test/schema/unnamed/1.json", "type": "object"}`
+	inboundID  = "https://example.test/schema/inbound/1.json"
+	inboundDoc = `{
+	"$id": "https://example.test/schema/inbound/1.json",
+	"type": "object",
+	"required": ["kind"],
+	"properties": {
+		"kind": {"enum": ["snapshot", "alert"]},
+		"size": {"type": "integer"},
+		"message": {"type": "string"}
+	}
+}`
 )
 
 type Item struct {
@@ -88,6 +101,52 @@ type Bare struct {
 	SKU string `json:"sku"`
 }
 
+type Snapshot struct {
+	Size int `json:"size"`
+}
+
+type Alert struct {
+	Message string `json:"message"`
+}
+
+// Inbound decides its own shape: its UnmarshalJSON fills Snapshot or Alert by
+// the body's kind. The framework's binder never calls it.
+type Inbound struct {
+	Snapshot *Snapshot
+	Alert    *Alert
+}
+
+func (in *Inbound) UnmarshalJSON(data []byte) error {
+	var head struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return err
+	}
+	switch head.Kind {
+	case "snapshot":
+		in.Snapshot = &Snapshot{}
+		return json.Unmarshal(data, in.Snapshot)
+	case "alert":
+		in.Alert = &Alert{}
+		return json.Unmarshal(data, in.Alert)
+	}
+	return fmt.Errorf("unknown kind %q", head.Kind)
+}
+
+// workaround is what the refusal names: the schema check alone, then the
+// body, still readable, decoded by T's own UnmarshalJSON.
+func workaround(r *web.Request) *web.Response {
+	if _, err := schemas.ValidateSchema[struct{}](r, inboundID); err != nil {
+		return web.Fail(err)
+	}
+	var in Inbound
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return web.Fail(err)
+	}
+	return web.JSON(in)
+}
+
 func registry(t testing.TB, docs ...string) *jsonschema.Registry {
 	t.Helper()
 	reg := jsonschema.NewRegistry()
@@ -117,16 +176,18 @@ func answer[T any](id string) web.Handler {
 
 func newApp(t testing.TB) *laraveltest.Client {
 	t.Helper()
-	reg := registry(t, orderDoc, unnamedDoc)
+	reg := registry(t, orderDoc, unnamedDoc, inboundDoc)
 
 	return laraveltest.New(t, laravel.Options{
-		Packages: []laravel.Package{schemas.New(reg, orderID, itemID)},
+		Packages: []laravel.Package{schemas.New(reg, orderID, itemID, inboundID)},
 		Routes: laravel.Routes{
 			API: func(route *routing.Router, _ *config.Config) {
 				route.Post("/orders", answer[Order](orderID))
 				route.Post("/items", answer[Bare](itemID))
 				route.Post("/unnamed", answer[Bare](unnamed))
 				route.Post("/small", answer[Order](orderID)).Limits(web.Limits{Body: 64})
+				route.Post("/inbound", answer[Inbound](inboundID))
+				route.Post("/inbound/workaround", workaround)
 			},
 			Web: func(route *routing.Router, _ *config.Config) {
 				route.Get("/form", func(r *web.Request) *web.Response { return web.Text("form") })
@@ -248,6 +309,55 @@ func TestABodyOverTheLimitIs413(t *testing.T) {
 
 func TestAnIDNotNamedAtNewIs500(t *testing.T) {
 	post(newApp(t), "/api/unnamed", `{}`).AssertStatus(http.StatusInternalServerError)
+}
+
+// A T with its own UnmarshalJSON would bind empty with no error, so it is
+// refused as a mistake in code: 500 for a body the schema allows and for one
+// it refuses alike.
+func TestATypeWithItsOwnUnmarshalJSONIs500(t *testing.T) {
+	c := newApp(t)
+	post(c, "/api/inbound", `{"kind":"alert","message":"hot"}`).AssertStatus(http.StatusInternalServerError)
+	post(c, "/api/inbound", `{"kind":"other"}`).AssertStatus(http.StatusInternalServerError)
+}
+
+// The refusal's error names the workaround.
+func TestTheRefusalNamesTheWorkaround(t *testing.T) {
+	var got error
+	c := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{schemas.New(registry(t, inboundDoc), inboundID)},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Post("/inbound", func(r *web.Request) *web.Response {
+				_, got = schemas.ValidateSchema[Inbound](r, inboundID)
+				return web.Text("ok")
+			})
+		}},
+	})
+	post(c, "/api/inbound", `{"kind":"alert","message":"hot"}`).AssertOK()
+	if got == nil {
+		t.Fatal("ValidateSchema[Inbound] returned no error")
+	}
+	for _, want := range []string{"UnmarshalJSON", "ValidateSchema[struct{}]", "json.Unmarshal", inboundID} {
+		if !strings.Contains(got.Error(), want) {
+			t.Errorf("error %q does not name %q", got, want)
+		}
+	}
+	if _, ok := got.(*web.Error); ok {
+		t.Errorf("error is a *web.Error %v; want a plain error that renders as 500", got)
+	}
+}
+
+// The workaround fills each shape, and the schema still refuses first.
+func TestTheWorkaroundFillsEachShape(t *testing.T) {
+	c := newApp(t)
+	post(c, "/api/inbound/workaround", `{"kind":"snapshot","size":3}`).
+		AssertOK().
+		AssertJSONPath("Snapshot.size", float64(3)).
+		AssertJSONPath("Alert", nil)
+	post(c, "/api/inbound/workaround", `{"kind":"alert","message":"hot"}`).
+		AssertOK().
+		AssertJSONPath("Alert.message", "hot").
+		AssertJSONPath("Snapshot", nil)
+	errorKeys(t, post(c, "/api/inbound/workaround", `{"kind":"other"}`).AssertUnprocessable(), "kind")
 }
 
 // The schema reads the bytes as sent; TrimStrings changes only what binds.

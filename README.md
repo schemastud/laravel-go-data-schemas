@@ -71,6 +71,10 @@ func Store(r *web.Request) *web.Response {
   - An empty body, or one that is not valid JSON, is 400; a body over the route's limits is 413.
   - A body whose `Content-Type` is not JSON (a urlencoded or multipart form) is 415: the schema reads JSON bytes.
   - An `$id` not named at `schemas.New` is the application's mistake, not the client's: an error that renders as 500.
+  - A `T` with its own `UnmarshalJSON` is refused as the application's mistake too, an error that renders as 500 for
+    any body: the framework binds `T` field by field and never calls `UnmarshalJSON`, and go.laravel.com v0.4.0 has no
+    call that runs `Authorize` and `Rules` on a value already filled in, so it would come back empty. Call
+    `ValidateSchema[struct{}]` for the schema check, then `json.Unmarshal` the body (still readable) into `T`.
 - **Field keys.** Each failing location is one field, keyed by the framework's dot path (`/items/0/sku` is
   `items.0.sku`; `~1` and `~0` in a pointer are unescaped to `/` and `~`). A missing required property, a missing
   `dependentRequired` property and a forbidden additional property are keyed at that property's own path

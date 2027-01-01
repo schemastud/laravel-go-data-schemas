@@ -24,6 +24,7 @@ package schemas
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -130,7 +131,14 @@ func From(ctx context.Context) *Schemas {
 //   - a 413 *web.Error for a body over the route's limits;
 //   - a 415 *web.Error for a body whose Content-Type is not JSON;
 //   - an error that renders as 500 for an id not named at [New]: a wrong $id
-//     is a mistake in code, not the client's.
+//     is a mistake in code, not the client's;
+//   - an error that renders as 500, whatever the body, for a T whose pointer
+//     implements [json.Unmarshaler] (its own UnmarshalJSON, or one an embedded
+//     field promotes). The framework binds T field by field and never calls
+//     UnmarshalJSON, and go.laravel.com v0.4.0 has no call that runs Authorize
+//     and Rules on a value already filled in, so such a T would come back
+//     empty with no error. Call ValidateSchema[struct{}] for the schema check
+//     instead, then json.Unmarshal the body, which stays readable, into T.
 //
 // The body stays readable afterwards.
 func ValidateSchema[T any](r *web.Request, id string) (T, error) {
@@ -138,6 +146,9 @@ func ValidateSchema[T any](r *web.Request, id string) (T, error) {
 
 	schema, err := From(r).Schema(id)
 	if err != nil {
+		return zero, err
+	}
+	if err := refuseOwnUnmarshaler[T](schema.Ref()); err != nil {
 		return zero, err
 	}
 
@@ -159,6 +170,18 @@ func ValidateSchema[T any](r *web.Request, id string) (T, error) {
 	}
 
 	return r.Validate[T]()
+}
+
+// refuseOwnUnmarshaler returns the 500 error for a T that decodes itself
+// with UnmarshalJSON, which the framework's binder never calls: a mistake in
+// code, refused before the body is read so no request can pass it.
+func refuseOwnUnmarshaler[T any](ref string) error {
+	var value T
+	if _, ok := any(&value).(json.Unmarshaler); !ok {
+		return nil
+	}
+
+	return fmt.Errorf("schemas: ValidateSchema[%T] against %s: %T has its own UnmarshalJSON, which the framework's binder never calls, so it would bind empty; call ValidateSchema[struct{}] for the schema check, then json.Unmarshal the body, which stays readable, into %T", value, ref, value, value)
 }
 
 // rawBody returns the body as the client sent it, before any input
