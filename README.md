@@ -108,9 +108,16 @@ schemas.New(registry, "https://example.com/schema/profile/3.json").
   candidate has its `schema` set to the version it climbs to, so a schema that fixes its version with a `const`
   accepts it. The climbed document is bound into `T`, and the body reads afterwards as the climbed document.
 - **What a climbed body runs.** The framework binds only the body it parsed, the version the client sent, so a climbed
-  body is decoded with `encoding/json` and checked with `T`'s `Authorize(*web.Request)` and its `Rules()` or
-  `Rules(*web.Request)` through the validation package. Input transforms (`TrimStrings`) do not apply to it, and `T`
-  must be a struct.
+  body cannot go through `r.Validate[T]()`. `T`'s own `Authorize(*web.Request)` runs first, on the zero value, as the
+  framework authorizes before binding; then the climbed document is decoded with `encoding/json` and checked with `T`'s
+  `Rules()` or `Rules(*web.Request)` through the validation package. Input transforms (`TrimStrings`) and precognition
+  do not apply to it, and `T` must be a struct.
+- **No embedded `Authorize` behind a door.** The framework also runs the `Authorize` of every exported embedded struct,
+  pointer and interface; the climbed path could not. So that no version authorizes less than another, a `T` with an
+  exported anonymous field at any depth that has `Authorize` is refused, as a 500, for every body against an id with
+  a door, whatever version it names and before the body is read (go.laravel.com v0.4.0 has no call that runs
+  `Authorize` and `Rules` on a value already filled in). Hold such an authorizer in a named field and call it from an
+  `Authorize` of `T`'s own.
 - **The 422 with `accepted`.** A body naming a version the door does not read, or one whose climb no rung completes,
   answers `*schemas.VersionError`, the same shape as whiffletree-web's version 422:
   `{"error": "this host does not read schema …", "accepted": [oldest, …, current]}`. `Schemas.Accepted(current)` is

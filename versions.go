@@ -305,23 +305,81 @@ func (d *door) climb(ctx context.Context, raw []byte, from string) ([]byte, erro
 	return climbed, nil
 }
 
+// refuseEmbeddedAuthorizer returns the 500 error for a T, read through a
+// ladder door, with an exported anonymous field (a struct, a pointer to a
+// struct or an interface, at any depth of embedding) that has Authorize. The
+// framework's r.Validate[T] runs T's own Authorize and every embedded one; a
+// climbed body cannot go through r.Validate[T], and go.laravel.com v0.4.0 has
+// no call that runs Authorize and Rules on a value already filled in
+// (binding 05), so such a T is refused, before the body is read and whatever
+// version it names, rather than authorized less on an older version.
+func refuseEmbeddedAuthorizer[T any](id string) error {
+	t := reflect.TypeFor[T]()
+	if t.Kind() != reflect.Struct {
+		return fmt.Errorf("schemas: ValidateSchema[%s] against %s, which has a ladder door: T must be a struct", t, id)
+	}
+	if path, ok := embeddedAuthorizer(t, t.Name(), map[reflect.Type]bool{}); ok {
+		return fmt.Errorf("schemas: ValidateSchema[%s] against %s, which has a ladder door: %s embeds an Authorize, which a climbed body could not run: go.laravel.com v0.4.0 has no call that runs Authorize and Rules on a value already filled in (binding 05); hold it in a named field instead and call it from an Authorize of %s's own", t, id, path, t)
+	}
+
+	return nil
+}
+
+var authorizerType = reflect.TypeFor[interface{ Authorize(*web.Request) error }]()
+
+// embeddedAuthorizer names the first exported anonymous field under t, at
+// any depth of embedding, that has Authorize.
+func embeddedAuthorizer(t reflect.Type, at string, seen map[reflect.Type]bool) (string, bool) {
+	if seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.Anonymous || !f.IsExported() {
+			continue
+		}
+		path := at + "." + f.Name
+		ft := f.Type
+		if ft.Kind() == reflect.Interface {
+			if ft.Implements(authorizerType) {
+				return path, true
+			}
+			continue
+		}
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() != reflect.Struct {
+			continue
+		}
+		if _, ok := reflect.PointerTo(ft).MethodByName("Authorize"); ok {
+			return path, true
+		}
+		if inner, ok := embeddedAuthorizer(ft, path, seen); ok {
+			return inner, true
+		}
+	}
+
+	return "", false
+}
+
 // bindClimbed binds climbed, a document the ladder brought to the current
-// version, into T and runs T's Authorize and Rules. The framework binds only
-// the body it parsed, which is the version the client sent, so the climbed
-// document is decoded with encoding/json and validated with the validation
-// package instead of r.Validate[T].
+// version, into T. The framework binds only the body it parsed, which is the
+// version the client sent, so T's own Authorize runs on the zero value, as
+// the framework authorizes before binding; then the climbed document is
+// decoded with encoding/json and checked with T's Rules through the
+// validation package instead of r.Validate[T]. [refuseEmbeddedAuthorizer]
+// has already refused a T with an embedded Authorize.
 func bindClimbed[T any](r *web.Request, climbed []byte) (T, error) {
 	var zero, value T
-	if reflect.TypeFor[T]().Kind() != reflect.Struct {
-		return zero, fmt.Errorf("schemas: ValidateSchema[%T]: T must be a struct", value)
-	}
-	if err := json.Unmarshal(climbed, &value); err != nil {
-		return zero, fmt.Errorf("schemas: binding the climbed document into %T: %w", value, err)
-	}
 	if a, ok := any(&value).(interface{ Authorize(*web.Request) error }); ok {
 		if err := a.Authorize(r); err != nil {
 			return zero, err
 		}
+	}
+	if err := json.Unmarshal(climbed, &value); err != nil {
+		return zero, fmt.Errorf("schemas: binding the climbed document into %T: %w", value, err)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(climbed, &data); err != nil {

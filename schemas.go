@@ -153,10 +153,16 @@ func From(ctx context.Context) *Schemas {
 //   - a [*VersionError], a 422 with accepted, when the body names a version
 //     the door does not read or the climb reaches no rung's candidate.
 //
-// A climbed body is bound with encoding/json and validated with T's
-// Authorize(*web.Request) and Rules, with no input transforms: the framework
-// binds only the body the client sent. A body that names no version, or the
-// current one, takes the path above.
+// A climbed body cannot go through r.Validate[T], which binds only the body
+// the client sent: T's own Authorize(*web.Request) runs on the zero value,
+// then the climbed document is bound with encoding/json and checked with T's
+// Rules() or Rules(*web.Request). Input transforms (TrimStrings) and
+// precognition do not apply to it, and T must be a struct. So that no
+// version authorizes less than another, a T with an embedded Authorize (an
+// exported anonymous struct, pointer or interface at any depth) is refused
+// for every body against an id with a door, an error that renders as 500,
+// before the body is read. A body that names no version, or the current
+// one, takes the path above.
 //
 // The body stays readable afterwards: on a climb, as the climbed document.
 func ValidateSchema[T any](r *web.Request, id string) (T, error) {
@@ -169,13 +175,19 @@ func ValidateSchema[T any](r *web.Request, id string) (T, error) {
 	if err := refuseOwnUnmarshaler[T](schema.Ref()); err != nil {
 		return zero, err
 	}
+	d := From(r).doors[id]
+	if d != nil {
+		if err := refuseEmbeddedAuthorizer[T](id); err != nil {
+			return zero, err
+		}
+	}
 
 	raw, err := rawBody(r)
 	if err != nil {
 		return zero, err
 	}
 
-	if d := From(r).doors[id]; d != nil {
+	if d != nil {
 		if named, ok := d.named(raw); ok && named != id {
 			climbed, err := d.climb(r.Context(), raw, named)
 			if err != nil {

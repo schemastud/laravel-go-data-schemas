@@ -122,6 +122,59 @@ func (p *Profile) Rules() validation.Rules {
 	return validation.For(p, rule.Field(&p.FullName, rule.NotIn("Mallory")))
 }
 
+// Guard and OtherGuard authorize; a form that embeds one is refused at a
+// ladder door, since a climbed body could not run the embedded Authorize.
+type Guard struct{}
+
+func (Guard) Authorize(*web.Request) error { return nil }
+
+type OtherGuard struct{}
+
+func (*OtherGuard) Authorize(*web.Request) error { return nil }
+
+type GuardedProfile struct {
+	Guard
+	Profile
+}
+
+// TwoGuards' embedded Authorize methods cancel out of its method set.
+type TwoGuards struct {
+	Guard
+	*OtherGuard
+	FullName string `json:"full_name"`
+}
+
+type Wrapper struct{ Guard }
+
+type DeepGuard struct {
+	Wrapper
+	FullName string `json:"full_name"`
+}
+
+type Authorizer interface{ Authorize(*web.Request) error }
+
+type InterfaceGuard struct {
+	Authorizer
+	FullName string `json:"full_name"`
+}
+
+// GuardedOrder embeds an authorizer too, against a schema with no door: the
+// framework's own binding runs it, so it is not refused.
+type GuardedOrder struct {
+	Guard
+	Order
+}
+
+// RequestRulesProfile's rules take the request: nobody is called Eve.
+type RequestRulesProfile struct {
+	FullName string `json:"full_name"`
+	Role     string `json:"role"`
+}
+
+func (p *RequestRulesProfile) Rules(*web.Request) (validation.Rules, error) {
+	return validation.For(p, rule.Field(&p.FullName, rule.NotIn("Eve"))), nil
+}
+
 type Note struct {
 	Text  string `json:"text"`
 	Title string `json:"title"`
@@ -135,9 +188,9 @@ type Search struct {
 
 func ladderPackage(t testing.TB) *schemas.Schemas {
 	t.Helper()
-	reg := registry(t, profile1Doc, profile2Doc, profile3Doc, note1Doc, note2Doc, searchDoc, cardDoc)
+	reg := registry(t, profile1Doc, profile2Doc, profile3Doc, note1Doc, note2Doc, searchDoc, cardDoc, orderDoc)
 
-	return schemas.New(reg, profile3, note2, searchID, cardID).
+	return schemas.New(reg, profile3, note2, searchID, cardID, orderID).
 		Reads(schemas.Versions{Current: profile3, Older: []string{profile2, profile1}}).
 		Reads(schemas.Versions{Current: note2, Older: []string{note1}})
 }
@@ -145,6 +198,12 @@ func ladderPackage(t testing.TB) *schemas.Schemas {
 func ladderRoutes(route *routing.Router, _ *config.Config) {
 	route.Post("/profiles", answer[Profile](profile3))
 	route.Post("/notes", answer[Note](note2))
+	route.Post("/profiles/embedded", answer[GuardedProfile](profile3))
+	route.Post("/profiles/two", answer[TwoGuards](profile3))
+	route.Post("/profiles/deep", answer[DeepGuard](profile3))
+	route.Post("/profiles/interface", answer[InterfaceGuard](profile3))
+	route.Post("/profiles/request-rules", answer[RequestRulesProfile](profile3))
+	route.Post("/orders", answer[GuardedOrder](orderID))
 	route.Get("/search", func(r *web.Request) *web.Response {
 		s, err := schemas.ValidateQuery[Search](r, searchID)
 		if err != nil {
@@ -332,4 +391,46 @@ func TestAResponseIsNotCheckedOutsideTestMode(t *testing.T) {
 		Routes:   laravel.Routes{API: ladderRoutes},
 	})
 	c.WithHeader("Accept", "application/json").Get("/api/card?bad=1").AssertOK()
+}
+
+func TestAFormEmbeddingAnAuthorizerIsRefusedAtALadderDoor(t *testing.T) {
+	c := ladderApp(t)
+	bodies := map[string]string{
+		"a current body": `{"schema":"` + profile3 + `","full_name":"Ann","role":"member"}`,
+		"an old body":    `{"schema":"` + profile1 + `","name":"Ann"}`,
+	}
+	for _, path := range []string{"/api/profiles/embedded", "/api/profiles/two", "/api/profiles/deep", "/api/profiles/interface"} {
+		for name, body := range bodies {
+			t.Run(path+" "+name, func(t *testing.T) {
+				post(c, path, body).AssertStatus(http.StatusInternalServerError)
+			})
+		}
+	}
+	// No door: the framework's binding runs the embedded Authorize itself.
+	post(c, "/api/orders", valid).AssertOK()
+}
+
+func TestTheEmbeddedAuthorizerRefusalNamesTheGap(t *testing.T) {
+	pkg := ladderPackage(t)
+	var got error
+	app := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{pkg},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Post("/p", func(r *web.Request) *web.Response {
+				_, got = schemas.ValidateSchema[TwoGuards](r, profile3)
+				return web.Fail(got)
+			})
+		}},
+	})
+	post(app, "/api/p", `{"schema":"`+profile1+`","name":"Ann"}`).AssertStatus(http.StatusInternalServerError)
+	if got == nil || !strings.Contains(got.Error(), "binding 05") || !strings.Contains(got.Error(), "TwoGuards.Guard") {
+		t.Fatalf("got %v, want the refusal naming the embed and binding 05", got)
+	}
+}
+
+func TestRulesTakingTheRequestRunOnAClimbedBody(t *testing.T) {
+	c := ladderApp(t)
+	post(c, "/api/profiles/request-rules", `{"schema":"`+profile1+`","name":"Ann"}`).AssertOK()
+	res := post(c, "/api/profiles/request-rules", `{"schema":"`+profile1+`","name":"Eve"}`).AssertStatus(http.StatusUnprocessableEntity)
+	errorKeys(t, res, "full_name")
 }
