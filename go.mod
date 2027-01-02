@@ -3,7 +3,7 @@ module github.com/schemastud/laravel-go-data-schemas
 go 1.27
 
 require (
-	github.com/schemastud/go-json-schema v0.1.1-0.20270101025548-ee2ab3942ec3
+	github.com/schemastud/go-json-schema v0.1.1-0.20270102023029-6d6f43c53256
 	github.com/stephenr85/go-popcorn v0.0.0-20261231143741-a2f03c5a041e
 	go.laravel.com v0.4.0
 )

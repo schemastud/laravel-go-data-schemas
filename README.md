@@ -86,6 +86,56 @@ func Store(r *web.Request) *web.Response {
 - **Precognition** is not special-cased: a precognitive request's body is checked against the whole schema first, so
   a partial form fails the schema's `required` before `r.Validate[T]` filters to the fields it was asked about.
 
+## Older versions: the ladder door
+
+A schema's older versions are read by climbing go-json-schema's migration ladder (`ladder`) to the current one before
+binding. Declare the versions a door reads on the package:
+
+```go
+schemas.New(registry, "https://example.com/schema/profile/3.json").
+	Reads(schemas.Versions{
+		Current: "https://example.com/schema/profile/3.json",
+		Older:   []string{"https://example.com/schema/profile/1.json", "https://example.com/schema/profile/2.json"},
+	})
+```
+
+- **How a request names its version.** The body carries the `$id` it was written against in `schema`
+  (`schemas.VersionField`; `Versions.Field` names another property), as whiffletree's readings do. A body that names
+  no version, or the current one, is validated as above.
+- **The climb.** A body naming an older version is validated against that version (a failure is the same 422 keyed by
+  field), then climbed one version at a time, oldest first, each hop through the default ladder (structural, declared
+  mapping, custom transform; `Versions.Transforms`, `Versions.Rungs` and `Versions.TypedEmpty` extend it). Each hop's
+  candidate has its `schema` set to the version it climbs to, so a schema that fixes its version with a `const`
+  accepts it. The climbed document is bound into `T`, and the body reads afterwards as the climbed document.
+- **What a climbed body runs.** The framework binds only the body it parsed, the version the client sent, so a climbed
+  body is decoded with `encoding/json` and checked with `T`'s `Authorize(*web.Request)` and its `Rules()` or
+  `Rules(*web.Request)` through the validation package. Input transforms (`TrimStrings`) do not apply to it, and `T`
+  must be a struct.
+- **The 422 with `accepted`.** A body naming a version the door does not read, or one whose climb no rung completes,
+  answers `*schemas.VersionError`, the same shape as whiffletree-web's version 422:
+  `{"error": "this host does not read schema …", "accepted": [oldest, …, current]}`. `Schemas.Accepted(current)` is
+  that list.
+- **Refused at startup:** a current version not named at `schemas.New`, no older version, a version of another schema
+  or not older than the current one, one the registry does not hold, and an `$id` with a fragment (the ladder reads
+  whole documents).
+
+## Validate a query
+
+`schemas.ValidateQuery[T](r, id)` validates the query string against a schema named at `schemas.New`, then binds it with
+`r.Query[T]()`, as PHP's `QueryFromData` names an endpoint's query. The query is read as a JSON object of strings: a
+key's last value, or for `name[]` an array of every value under `name`; other bracketed keys stay as written. So a
+query schema types its properties as strings, with `pattern` or `enum`. A failure is a 400 `*web.Error` wrapping the
+`*web.InputError`, one field per failing location, as `r.Query` answers a failed required field.
+
+## Check a response in tests
+
+`schemas.Responds(status, id)` is route middleware, and `schemas.ValidateResponse(r, res, status, id)` the same check
+in a handler, as PHP's `ResponseFromData` names a response for a status (stack one per status). While `APP_ENV` is
+`testing`, a response with that status whose body fails the schema becomes a 500 `*schemas.ResponseError`:
+`{"error": "the 200 response fails …", "fields": {"title": [...]}}`, so a test that calls the route sees it. Anywhere
+else, for another status, or for a streamed body, the response passes untouched. An `$id` not named at
+`schemas.New` is a 500 in every environment.
+
 ## A key a registry must hold
 
 `ExistsInRegistry` is a rule that passes when the field holds a key a registry claims under a prefix. The registry

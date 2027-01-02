@@ -65,6 +65,8 @@ github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57Hu
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/schemastud/go-json-schema v0.1.1-0.20270101025548-ee2ab3942ec3 h1:yb3+iq4Sq/DMBQcSD2TTOLBBbGpRBBwroC7xjAkGSR0=
 github.com/schemastud/go-json-schema v0.1.1-0.20270101025548-ee2ab3942ec3/go.mod h1:1KjFq/btw6qZbB3XiLWchY1G7qYJQO8cmQvSRj6yakM=
+github.com/schemastud/go-json-schema v0.1.1-0.20270102023029-6d6f43c53256 h1:zATozRZ08lSgM7YXc5CePyx/ASxQR3sUrLIwJdwdjLA=
+github.com/schemastud/go-json-schema v0.1.1-0.20270102023029-6d6f43c53256/go.mod h1:1KjFq/btw6qZbB3XiLWchY1G7qYJQO8cmQvSRj6yakM=
 github.com/stephenr85/go-popcorn v0.0.0-20261231143741-a2f03c5a041e h1:Yhi4n/eynZi0czVTOWGYPQ+7MtDnGzeiLuA5ESPmWf4=
 github.com/stephenr85/go-popcorn v0.0.0-20261231143741-a2f03c5a041e/go.mod h1:VufFZmGAFmQjNmCMBtGiNNw9fzl5Qh/574ik089Rkao=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=

@@ -50,6 +50,8 @@ type Schemas struct {
 	registry *jsonschema.Registry
 	ids      []string
 	schemas  map[string]*jsonschema.Schema
+	versions []Versions
+	doors    map[string]*door
 }
 
 // New returns the package for registry, which the application builds from
@@ -86,6 +88,9 @@ func (s *Schemas) Register(app *laravel.Registrar) error {
 		return errors.Join(problems...)
 	}
 	s.schemas = compiled
+	if err := s.resolveDoors(); err != nil {
+		return err
+	}
 	app.Services(s)
 
 	return nil
@@ -140,7 +145,20 @@ func From(ctx context.Context) *Schemas {
 //     empty with no error. Call ValidateSchema[struct{}] for the schema check
 //     instead, then json.Unmarshal the body, which stays readable, into T.
 //
-// The body stays readable afterwards.
+// When id has a ladder door ([Schemas.Reads]) and the body names an older
+// version in the door's field, the body is validated against that version,
+// climbed to id through go-json-schema's ladder, and then bound. It answers
+// besides:
+//   - a *web.InputError when the body fails the version it names;
+//   - a [*VersionError], a 422 with accepted, when the body names a version
+//     the door does not read or the climb reaches no rung's candidate.
+//
+// A climbed body is bound with encoding/json and validated with T's
+// Authorize(*web.Request) and Rules, with no input transforms: the framework
+// binds only the body the client sent. A body that names no version, or the
+// current one, takes the path above.
+//
+// The body stays readable afterwards: on a climb, as the climbed document.
 func ValidateSchema[T any](r *web.Request, id string) (T, error) {
 	var zero T
 
@@ -155,6 +173,18 @@ func ValidateSchema[T any](r *web.Request, id string) (T, error) {
 	raw, err := rawBody(r)
 	if err != nil {
 		return zero, err
+	}
+
+	if d := From(r).doors[id]; d != nil {
+		if named, ok := d.named(raw); ok && named != id {
+			climbed, err := d.climb(r.Context(), raw, named)
+			if err != nil {
+				return zero, err
+			}
+			r.Body = io.NopCloser(bytes.NewReader(climbed))
+
+			return bindClimbed[T](r, climbed)
+		}
 	}
 
 	if err := schema.Validate(raw); err != nil {
