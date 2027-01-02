@@ -86,6 +86,59 @@ func Store(r *web.Request) *web.Response {
 - **Precognition** is not special-cased: a precognitive request's body is checked against the whole schema first, so
   a partial form fails the schema's `required` before `r.Validate[T]` filters to the fields it was asked about.
 
+## A key a registry must hold
+
+`ExistsInRegistry` is a rule that passes when the field holds a key a registry claims under a prefix. The registry
+is found through the program's go-popcorn `RegistryIndex`, and asked with the request's actor:
+
+```go
+func (f *StoreOverlay) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Realm, rule.Required, schemas.ExistsInRegistry(index, "beam.realm")))
+}
+```
+
+- **Hidden is missing.** An entry the actor may not see fails with the same message as one that is not there
+  ("The realm is not a registered key under `beam.realm`."), so a failure tells nothing about what is hidden.
+- **The actor** is the one the request's context carries (`registry.WithActor`, put there by the program's
+  middleware). `schemas.ActorFrom(func(ctx) any)` reads it some other way, such as from the signed-in user.
+- **Legality first.** A value that is not a legal key fails with its own message, and no registry is asked.
+- **Segment-wise.** `beam.realms` is not under `beam.realm`, and the prefix itself is not a value.
+- `schemas.Relative()` takes a suffix (`vault` for `beam.realm.vault`). `schemas.Where(func(registry.Key) bool)`
+  narrows the keys further, and is asked only about keys the actor may see.
+- `Contains(ctx, value)` asks without a request, and `Values(ctx)` lists what the actor may pick, sorted.
+- **Program mistakes are errors, not failures.** A prefix that no registry in the index claims, or a nil index, is an
+  error, which is a 500. An illegal prefix panics when the rule is built.
+
+## Fixtures
+
+Package `fixtures` builds test documents that are valid for a schema. Shapes, their defaults and hooks, and their
+named states are kept in a go-popcorn registry at `schemas.fixtures.<shape>.<state>`:
+
+```go
+index := fixtures.NewIndex()
+index.DefineShape("order", func() fixtures.Attributes {
+	return fixtures.Attributes{"email": "ann@example.com", "quantity": 1, "status": "draft"}
+})
+index.DefineState("order", "placed", func(fixtures.Attributes) fixtures.Attributes {
+	return fixtures.Attributes{"status": "placed"}
+})
+index.LoadPayloadStates("order", os.DirFS("testdata"), "orders") // testdata/orders/refunded.json is "refunded"
+
+f, _ := fixtures.For(index, "order", jsonSchemas, "https://example.com/schema/order/1.json")
+doc, err := f.State("placed").Make(fixtures.Attributes{"quantity": 3})
+order, err := fixtures.Build[StoreOrder](f.State("refunded"), nil)
+```
+
+- **Order.** The shape's defaults (or, with no shape defined, each property's first `examples` value), then states in
+  the order they are called, then the sequence, then the overrides, then the hooks in the order they were defined.
+- **Every document is validated** against the schema. `WithoutValidation()` turns that off, for a test of an invalid
+  body. A failure from a payload state names its file.
+- **States.** `State` takes kebab, camel or snake case (`budgetCapped` is `budget-capped`). An unknown state fails the
+  build and lists the shape's states. Defining a state again replaces it; the old one stays in `Superseded`.
+- **Payload states** are fixed attributes, typically a JSON file each. `LoadPayloadStates` reads every file in the
+  directory before it registers any. `VerifyPayloads(shape, schema)` checks each payload alone against the schema.
+- The builder does not change: `State`, `With`, `Count`, `Sequence` and the rest each return a new one.
+
 ## Parity tests
 
 An application that keeps both a schema and `Rules()` for one request can prove, in its tests, that they agree where
