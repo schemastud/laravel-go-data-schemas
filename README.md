@@ -235,6 +235,37 @@ laravel schema:freeze-version schemas/order/2.json
   `schemastud/laravel-data-schemas` writes it, so a PHP application and a Go one can share it. Unlike PHP,
   `schema:freeze-version` writes into the same directory as the other two, so what it froze reads as frozen.
 
+## The schema door
+
+Package `schemadoor` serves frozen schemas over HTTP, each at its own `$id`, so a client following a `$ref` fetches
+the document the `$id` names. List it with the authority the `$id`s are minted on and the served chain:
+
+```go
+served := jsonschema.NewServedChain(jsonschema.OpenFrozen(os.DirFS("schemas/frozen")))
+
+laravel.Options{
+	Packages: []laravel.Package{
+		schemadoor.New("https://example.com/schemas", served),
+	},
+}
+```
+
+- **Each `$id` at its own URL.** A `GET` of `https://example.com/schemas/order/1.json` answers the bare document the
+  chain holds under exactly that URL (the request's scheme, host and path; a query is ignored), as
+  `application/schema+json`. There is no `latest` and no list.
+- **A strong ETag** over the bytes served: their sha256, never `jsonschema.Fingerprint`, which leaves out `$id`, title
+  and description. `If-None-Match` with it, or `*`, answers 304.
+- **A miss** is an empty 404 with `Cache-Control: no-store`: the `$id` may be frozen later.
+- **Tiers.** The program chooses each mount's tier: `schemadoor.Tier{Key, Source, Middleware, Cache, Domain}`. With
+  none, the door has one public tier, `Cache-Control: public, max-age=31536000, immutable` (`schemadoor.PublicCache`),
+  true because a frozen `$id` never changes shape. A tier behind authentication sets `Cache: schemadoor.PrivateCache`,
+  so no shared cache hands one caller's document to the next; a tier with its own `Source` never answers from another's.
+  A tier with a `Domain` (such as `{tenant}.example.com`) is matched before one without, whatever the order given.
+- **It refuses to start** when a mount would claim the whole site: a path-less authority (`https://example.com`) makes
+  the door a root catch-all, allowed only on a host of its own, never on every host or on the application's own
+  (`APP_URL`'s host; the port does not separate them). The error, `*schemadoor.ClaimsTheSiteError`, names the origin
+  only. It also refuses an authority that is not an absolute http(s) URL, and a tier with nothing to serve.
+
 ## Test
 
 ```shell
