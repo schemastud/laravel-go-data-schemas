@@ -205,6 +205,36 @@ laravel schemas:generate --check schemas
 - **Bad input.** A schema or type the generator refuses (see `go-json-schema`'s README) exits 1 with the generator's
   message, and nothing is written.
 
+### Frozen schemas
+
+A frozen schema is a released contract: once its `$id` is frozen, the shape under it does not change. Three commands
+keep the application's schemas against a directory of frozen ones, which the application names (typically from its own
+configuration); `--dir` overrides it for one run:
+
+```go
+schemacmd.New(entries...).WithFrozen("schemas/frozen") // or WithFrozen(dir, jsonschema.WithStrict())
+```
+
+```shell
+laravel schema:check
+laravel schema:freeze --dry-run
+laravel schema:freeze-version schemas/order/2.json
+```
+
+- **`schema:check`** compares each entry's schema now with the frozen one under its `$id`, and exits 1 naming each
+  `$id` that changed shape without a new version. It lists what is not frozen yet, and reports the two changes proven
+  inert (`default` added on version 1, `x-optional` removed) as not drift. It writes nothing, and says so loudly when
+  there were no entries to check.
+- **`schema:freeze`** reports as `schema:check` does, refuses while anything has drifted, and writes each schema whose
+  `$id` is not frozen. **`--dry-run`** writes nothing. Each write is permanent, so it asks first, and when it cannot
+  ask it refuses without **`--force`**.
+- **`schema:freeze-version <file>`** freezes one complete schema file under the `$id` the file carries. A different
+  shape under a frozen `$id` is a conflict and exits 1; the same shape (a reworded description, say) is already frozen,
+  unless the store is strict, when only the same bytes are.
+- The directory is `go-json-schema`'s `FrozenStore`: one file per `$id`, named and written as
+  `schemastud/laravel-data-schemas` writes it, so a PHP application and a Go one can share it. Unlike PHP,
+  `schema:freeze-version` writes into the same directory as the other two, so what it froze reads as frozen.
+
 ## Test
 
 ```shell

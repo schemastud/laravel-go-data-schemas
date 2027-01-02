@@ -23,7 +23,17 @@
 //	laravel schemas:generate schemas
 //	laravel schemas:generate --check schemas
 //
-// Neither command writes over a file that exists and differs unless --force is
+// The entries are also the versioned schemas the lifecycle commands compare
+// with a directory of frozen schemas, which the application names with
+// [Commands.WithFrozen]:
+//
+//	schemacmd.New(entries...).WithFrozen("schemas/frozen")
+//
+//	laravel schema:check
+//	laravel schema:freeze --dry-run
+//	laravel schema:freeze-version schemas/order/2.json
+//
+// Neither generator writes over a file that exists and differs unless --force is
 // given: it names each such file and writes none. A file that already holds
 // what would be written is left alone. A schema or type the generator cannot
 // handle fails the command with the generator's message, and nothing is
@@ -44,16 +54,20 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
 
+	jsonschema "github.com/schemastud/go-json-schema"
 	"github.com/schemastud/go-json-schema/schemagen"
 	"github.com/schemastud/go-json-schema/typegen"
 
 	schemas "github.com/schemastud/laravel-go-data-schemas"
 )
 
-// Commands is the package: it registers schemas:types and schemas:generate.
+// Commands is the package: it registers schemas:types, schemas:generate and
+// the frozen schemas' schema:check, schema:freeze and schema:freeze-version.
 // Make it with [New] and list it in laravel.Options.Packages.
 type Commands struct {
-	entries []schemagen.Entry
+	entries    []schemagen.Entry
+	frozenDir  string
+	frozenOpts []jsonschema.FrozenOption
 }
 
 // New returns the package, with the entries schemas:generate writes: each a
@@ -64,9 +78,16 @@ func New(entries ...schemagen.Entry) *Commands {
 	return &Commands{entries: slices.Clone(entries)}
 }
 
-// Register adds the two commands to the application's console.
+// Register adds the commands to the application's console.
 func (c *Commands) Register(app *laravel.Registrar) error {
-	app.Commands(&typesCommand{}, &generateCommand{entries: c.entries})
+	life := frozen{entries: c.entries, dir: c.frozenDir, opts: c.frozenOpts}
+	app.Commands(
+		&typesCommand{},
+		&generateCommand{entries: c.entries},
+		&checkCommand{frozen: life},
+		&freezeCommand{frozen: life},
+		&freezeVersionCommand{frozen: life},
+	)
 
 	return nil
 }
